@@ -192,6 +192,34 @@ Prerequisites: Git, Docker Engine with the Compose plugin (`docker compose`), an
 
 After editing `.env`, run `docker compose up -d` to apply changes. To update the published image, change its version in `compose.yaml`, then run `docker compose pull` followed by `docker compose up -d`. For source builds, run `git pull` followed by `docker compose up -d --build`. To stop it, run `docker compose down`. Restarts discard pending OAuth logins; retry any sign-in that was in progress.
 
+### Deploy on Coolify
+
+1. **New Resource → Public/Private Repository** pointing to this repo, branch `master`, build pack **Dockerfile**.
+   Or **Docker Image** with `ghcr.io/jjconsulting/fluxer-mcp:<version>`.
+2. **Ports Exposes**: `8080`. Leave **Ports Mappings** empty.
+3. **Domains**: `https://mcp.example.com`. Coolify issues the certificate.
+4. **Environment Variables** (same as `.env.example`):
+
+   ```dotenv
+   ASPNETCORE_ENVIRONMENT=Production
+   AllowedHosts=localhost;127.0.0.1;[::1];mcp.example.com
+   Fluxer__ApiBaseUrl=https://your-fluxer-instance.com/api
+   Fluxer__ClientId=YOUR_CLIENT_ID
+   Fluxer__ClientSecret=YOUR_CLIENT_SECRET
+   Fluxer__AdminApiKey=YOUR_ADMIN_API_KEY
+   Fluxer__PublicUrl=https://mcp.example.com
+   Fluxer__AllowedClientRedirectUris__0=https://chatgpt.com/connector_platform_oauth_redirect
+   ```
+
+5. **Health check**: leave disabled (the runtime image has no `curl`/`wget`). Keep **1 replica**.
+6. In the Fluxer OAuth application, register `https://mcp.example.com/auth/fluxer/callback`.
+7. **Deploy**, then check:
+
+   ```bash
+   curl --fail https://mcp.example.com/health
+   curl --fail https://mcp.example.com/.well-known/oauth-authorization-server
+   ```
+
 ### Run locally with .NET
 
 Requires **.NET SDK 11.0.100**.
@@ -232,7 +260,7 @@ Use the tunnel hostname in `AllowedHosts` and its HTTPS origin in `PublicUrl`. R
 ### Connect ChatGPT
 
 1. In the Fluxer OAuth application, register `https://YOUR_PUBLIC_HOST/auth/fluxer/callback`.
-2. Create a custom MCP app in ChatGPT (enable developer mode if required):
+2. In ChatGPT, open **Settings → Apps & Connectors → Advanced settings**, enable **Developer mode**, then **Create** a new app:
 
    | Setting | Value |
    | --- | --- |

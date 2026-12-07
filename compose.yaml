@@ -4,4 +4,12 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"
-    env_file: .env
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      AllowedHosts: ${AllowedHosts:?}
+      Fluxer__ApiBaseUrl: ${Fluxer__ApiBaseUrl:?}
+      Fluxer__ClientId: ${Fluxer__ClientId:?}
+      Fluxer__ClientSecret: ${Fluxer__ClientSecret:?}
+      Fluxer__AdminApiKey: ${Fluxer__AdminApiKey:?}
+      Fluxer__PublicUrl: ${Fluxer__PublicUrl:?}
+      Fluxer__AllowedClientRedirectUris__0: ${Fluxer__AllowedClientRedirectUris__0:?}

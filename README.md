@@ -111,16 +111,10 @@ Prerequisites: Git, Docker Engine with the Compose plugin (`docker compose`), an
 
 3. In your Fluxer OAuth application, register `https://mcp.example.com/auth/fluxer/callback` as a redirect URI.
 
-4. To use the published image, replace the contents of `compose.yaml` with the example below. Replace `<version>` with a published release version, without the `v` prefix:
+4. `compose.yaml` passes each variable explicitly; Compose reads their values from `.env` and refuses to start if a required one is missing. To use the published image, replace `build: .` in `compose.yaml` with the line below, keeping the rest of the file. Replace `<version>` with a published release version, without the `v` prefix:
 
    ```yaml
-   services:
-     fluxer-mcp:
        image: ghcr.io/jjconsulting/fluxer-mcp:<version>
-       restart: unless-stopped
-       ports:
-         - "127.0.0.1:8080:8080"
-       env_file: .env
    ```
 
    Start the MCP server:
@@ -194,11 +188,11 @@ After editing `.env`, run `docker compose up -d` to apply changes. To update the
 
 ### Deploy on Coolify
 
-1. **New Resource → Public/Private Repository** pointing to this repo, branch `main`, build pack **Dockerfile**.
-   Or **Docker Image** with `ghcr.io/jjconsulting/fluxer-mcp:<version>`.
-2. **Ports Exposes**: `8080`. Leave **Ports Mappings** empty.
-3. **Domains**: `https://mcp.example.com`. Coolify issues the certificate.
-4. **Environment Variables** (same as `.env.example`):
+1. **New Resource → Public/Private Repository** pointing to this repo, branch `main`, and one of these build packs:
+   - **Docker Compose**, with `/compose.yaml` as the compose file. Coolify lists the variables referenced in `compose.yaml` under **Environment Variables** and marks the `${VAR:?}` ones as required.
+   - **Dockerfile**. Or **Docker Image** with `ghcr.io/jjconsulting/fluxer-mcp:<version>`. For these, set **Ports Exposes** to `8080` and leave **Ports Mappings** empty.
+2. **Domains**: `https://mcp.example.com` (with Docker Compose, set it on the `fluxer-mcp` service, port `8080`: `https://mcp.example.com:8080`). Coolify issues the certificate.
+3. **Environment Variables** (same as `.env.example`):
 
    ```dotenv
    ASPNETCORE_ENVIRONMENT=Production
@@ -211,9 +205,9 @@ After editing `.env`, run `docker compose up -d` to apply changes. To update the
    Fluxer__AllowedClientRedirectUris__0=https://chatgpt.com/connector_platform_oauth_redirect
    ```
 
-5. **Health check**: leave disabled (the runtime image has no `curl`/`wget`). Keep **1 replica**.
-6. In the Fluxer OAuth application, register `https://mcp.example.com/auth/fluxer/callback`.
-7. **Deploy**, then check:
+4. **Health check**: leave disabled (the runtime image has no `curl`/`wget`). Keep **1 replica**.
+5. In the Fluxer OAuth application, register `https://mcp.example.com/auth/fluxer/callback`.
+6. **Deploy**, then check:
 
    ```bash
    curl --fail https://mcp.example.com/health

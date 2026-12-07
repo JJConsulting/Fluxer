@@ -114,6 +114,6 @@ dotnet test JJConsulting.Fluxer.slnx -c Release --no-build
 - Do not write secrets into `appsettings.json`, fixtures, the README, or commits. Use a local `.env` based on `.env.example` for deployment.
 - The container uses port `8080` and an unprivileged user; Compose publishes the port only on loopback. Preserve these choices when changing deployment.
 - Update the README, `OAuth.http`, and examples when changing endpoints, scopes, ACLs, configuration, or public behavior.
-- Do not commit, publish NuGet packages, or deploy as a side effect of a local fix. Existing CI publishes from `master`.
+- Do not commit, publish NuGet packages, or deploy as a side effect of a local fix. Existing CI publishes from `main`.
 - Preserve changes already present in the workspace. Keep the diff scoped to the task and avoid unnecessary broad cleanup or reformatting.
 - On completion, report what changed, the validation performed, and what was not verified. Do not include fixed test counts in this guide, since they change with the project.

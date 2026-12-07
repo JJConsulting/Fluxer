@@ -194,7 +194,7 @@ After editing `.env`, run `docker compose up -d` to apply changes. To update the
 
 ### Deploy on Coolify
 
-1. **New Resource → Public/Private Repository** pointing to this repo, branch `master`, build pack **Dockerfile**.
+1. **New Resource → Public/Private Repository** pointing to this repo, branch `main`, build pack **Dockerfile**.
    Or **Docker Image** with `ghcr.io/jjconsulting/fluxer-mcp:<version>`.
 2. **Ports Exposes**: `8080`. Leave **Ports Mappings** empty.
 3. **Domains**: `https://mcp.example.com`. Coolify issues the certificate.

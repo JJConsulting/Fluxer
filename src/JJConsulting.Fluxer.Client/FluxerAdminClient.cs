@@ -97,6 +97,47 @@ public sealed class FluxerAdminClient
         return FluxerGuildAccessHelper.Compute(guild, userId, memberRoles);
     }
 
+    public async Task<FluxerResult<FluxerMemberPage>> GetGuildMembersPageAsync(string guildId,
+        int limit = 200, int offset = 0, CancellationToken cancellationToken = default)
+    {
+        ValidateId(guildId);
+        if (limit is < 1 or > 200)
+            throw new ArgumentException("Member page limit must be 1-200.", nameof(limit));
+        if (offset < 0)
+            throw new ArgumentException("Member page offset must be nonnegative.", nameof(offset));
+
+        var path = FormattableString.Invariant($"v1/admin/guilds/{guildId}/members?limit={limit}&offset={offset}");
+        var response = await _transport.GetAsync<FluxerMemberPageResponse>(
+            path, "Admin", _options.AdminApiKey, cancellationToken);
+        if (response is FluxerError error) return error;
+        if (response is not FluxerMemberPageResponse { Members: { } members } result ||
+            members.Count > limit || result.Total is < 0 ||
+            (result.Total is int total && members.Count > Math.Max(0, total - offset)) ||
+            (result.Limit is int responseLimit && responseLimit != limit) ||
+            (result.Offset is int responseOffset && responseOffset != offset))
+            return InvalidResponse();
+
+        var userIds = new HashSet<string>(StringComparer.Ordinal);
+        var page = new List<FluxerGuildMember>(members.Count);
+        foreach (var member in members)
+        {
+            if (member?.User is not { } user || !IsId(user.Id) || !userIds.Add(user.Id) ||
+                member.Roles is null || member.Roles.Any(id => !IsId(id)))
+                return InvalidResponse();
+
+            page.Add(new FluxerGuildMember
+            {
+                UserId = user.Id,
+                Username = user.Username,
+                GlobalName = user.GlobalName,
+                Nick = member.Nick,
+                Roles = member.Roles
+            });
+        }
+
+        return new FluxerMemberPage { Members = page.AsReadOnly(), Total = result.Total };
+    }
+
     private sealed class GuildResponse
     {
         public required FluxerGuild? Guild { get; init; }
@@ -119,40 +160,49 @@ public sealed class FluxerAdminClient
         if (result.Channels is null || result.Channels.Count > page.Limit)
             return InvalidResponse();
 
-        foreach (var channel in result.Channels)
+        if (result.Channels.Any(channel => !IsValidDmChannel(channel, 1)) ||
+            !HasValidPageIds(result.Channels.Select(channel => channel.ChannelId), page))
+            return InvalidResponse();
+        return result;
+    }
+
+    /// <summary>Returns all group DMs in a single response. Responses above 1,000 channels are rejected.</summary>
+    public async Task<FluxerResult<IReadOnlyList<FluxerDmChannel>>> GetGroupDmsAsync(string userId,
+        CancellationToken cancellationToken = default)
+    {
+        const int maxGroupDms = 1_000;
+        ValidateId(userId);
+        var response = await _transport.GetAsync<FluxerDmPage>(
+            $"v1/admin/users/{userId}/dm-channels?type=group_dm", "Admin", _options.AdminApiKey, cancellationToken);
+        if (response is FluxerError error) return error;
+        if (response is not FluxerDmPage { Channels: { } channels } || channels.Count > maxGroupDms)
+            return InvalidResponse();
+
+        var channelIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var channel in channels)
         {
-            if (channel is null || !IsId(channel.ChannelId) || channel.ChannelType != 1)
-                return InvalidResponse();
-
-            if (channel.RecipientIds is null || channel.RecipientIds.Count > 100)
-                return InvalidResponse();
-
-            if (channel.RecipientIds.Any(id => !IsId(id)))
-                return InvalidResponse();
-
-            if (channel.Recipients is null || channel.Recipients.Count > 100)
-                return InvalidResponse();
-
-            if (channel.Recipients.Select(r => r?.Id).Distinct(StringComparer.Ordinal).Count() !=
-                channel.Recipients.Count)
-                return InvalidResponse();
-
-            foreach (var recipient in channel.Recipients)
-            {
-                if (recipient is null || !IsId(recipient.Id) || recipient.Username is null)
-                    return InvalidResponse();
-
-                if (!channel.RecipientIds.Contains(recipient.Id))
-                    return InvalidResponse();
-            }
-
-            if (channel.LastMessageId is not null && !IsId(channel.LastMessageId))
+            if (!IsValidDmChannel(channel, 3) || !channelIds.Add(channel.ChannelId) ||
+                channel.RecipientIds.Distinct(StringComparer.Ordinal).Count() != channel.RecipientIds.Count ||
+                (channel.OwnerId is not null && !IsId(channel.OwnerId)))
                 return InvalidResponse();
         }
 
-        if (!HasValidPageIds(result.Channels.Select(channel => channel.ChannelId), page))
-            return InvalidResponse();
-        return result;
+        return new FluxerResult<IReadOnlyList<FluxerDmChannel>>(channels);
+    }
+
+    private static bool IsValidDmChannel(FluxerDmChannel channel, int channelType)
+    {
+        if (channel is null || !IsId(channel.ChannelId) || channel.ChannelType != channelType ||
+            channel.RecipientIds is null || channel.RecipientIds.Count > 100 ||
+            channel.RecipientIds.Any(id => !IsId(id)) ||
+            channel.Recipients is null || channel.Recipients.Count > 100 ||
+            (channel.LastMessageId is not null && !IsId(channel.LastMessageId)))
+            return false;
+
+        var recipientIds = new HashSet<string>(StringComparer.Ordinal);
+        return channel.Recipients.All(recipient =>
+            recipient is not null && IsId(recipient.Id) && recipient.Username is not null &&
+            recipientIds.Add(recipient.Id) && channel.RecipientIds.Contains(recipient.Id));
     }
 
     // Returns only after pagination completes. Failures never produce a partial membership list.
@@ -187,30 +237,16 @@ public sealed class FluxerAdminClient
         ValidateId(channelId);
         page ??= new FluxerPageRequest();
         var query = PageQuery(page, 100);
-        var response = await _transport.GetAsync<FluxerMessagePage>(
+        var response = await _transport.GetAsync<FluxerAdminMessageResponse>(
             $"v1/admin/channels/{channelId}/messages?{query}", "Admin", _options.AdminApiKey, cancellationToken);
         if (response is FluxerError error) return error;
-        if (response is not FluxerMessagePage result || result.Messages is null)
+        if (response is not FluxerAdminMessageResponse { HasMore: bool hasMore } result ||
+            MergeMessages(result, channelId, page.Limit) is not { } messages ||
+            (hasMore && messages.Count == 0) ||
+            !HasValidPageIds(messages.Select(message => message.Id), page))
             return InvalidResponse();
 
-        if (result.Messages.Count > page.Limit || result is { HasMore: true, Messages.Count: 0 })
-            return InvalidResponse();
-
-        foreach (var message in result.Messages)
-        {
-            if (message is null)
-                return InvalidResponse();
-
-            if (!IsId(message.Id) || message.ChannelId != channelId || !IsId(message.AuthorId))
-                return InvalidResponse();
-
-            if (message.Content is null || message.Timestamp == default)
-                return InvalidResponse();
-        }
-
-        if (!HasValidPageIds(result.Messages.Select(message => message.Id), page))
-            return InvalidResponse();
-        return result;
+        return new FluxerMessagePage { Messages = messages, HasMore = hasMore };
     }
 
     public async Task<FluxerResult<FluxerMessageSearch>> SearchMessagesAsync(
@@ -223,34 +259,100 @@ public sealed class FluxerAdminClient
         if (string.IsNullOrWhiteSpace(query) || query.Length > 200)
             throw new ArgumentException("Search text must contain 1-200 characters.", nameof(query));
         var paging = PageQuery(new FluxerPageRequest(limit), 100);
-        var response = await _transport.GetAsync<FluxerMessageSearch>(
+        var response = await _transport.GetAsync<FluxerAdminMessageResponse>(
             $"v1/admin/messages?channel_id={channelId}&q={Uri.EscapeDataString(query)}&{paging}",
             "Admin", _options.AdminApiKey, cancellationToken);
         if (response is FluxerError error) return error;
-
-        if (response is not FluxerMessageSearch result || result.Messages is null)
+        if (response is not FluxerAdminMessageResponse { Total: int total } result ||
+            MergeMessages(result, channelId, limit) is not { } messages || total < messages.Count)
             return InvalidResponse();
 
-        if (result.Messages.Count > limit || result.Total < result.Messages.Count)
+        return new FluxerMessageSearch { Messages = messages, Total = total };
+    }
+
+    public async Task<FluxerResult<FluxerMessageContext>> GetMessageContextAsync(string channelId, string messageId,
+        int contextLimit = 50, CancellationToken cancellationToken = default)
+    {
+        ValidateId(channelId);
+        ValidateId(messageId);
+        if (contextLimit is < 1 or > 100)
+            throw new ArgumentException("Message context limit must be 1-100.", nameof(contextLimit));
+
+        var path = FormattableString.Invariant(
+            $"v1/admin/channels/{channelId}/messages/{messageId}?context_limit={contextLimit}");
+        var response = await _transport.GetAsync<FluxerAdminMessageResponse>(
+            path, "Admin", _options.AdminApiKey, cancellationToken);
+        if (response is FluxerError error) return error;
+        if (response is not FluxerAdminMessageResponse result ||
+            (result.MessageId is not null && !IsId(result.MessageId)) ||
+            MergeMessages(result, channelId, contextLimit) is not { } messages)
             return InvalidResponse();
 
-        foreach (var message in result.Messages)
+        return new FluxerMessageContext { Messages = messages, MessageId = result.MessageId };
+    }
+
+    private static IReadOnlyList<FluxerMessage>? MergeMessages(FluxerAdminMessageResponse result, string channelId,
+        int limit)
+    {
+        if (result.Messages is null || result.Messages.Count > limit)
+            return null;
+
+        var publicMessages = new Dictionary<string, FluxerPublicMessage>(StringComparer.Ordinal);
+        if (result.MessageResponses is { } responses)
         {
-            if (message is null)
-                return InvalidResponse();
+            if (responses.Count != result.Messages.Count)
+                return null;
 
-            if (!IsId(message.Id) || message.ChannelId != channelId || !IsId(message.AuthorId))
-                return InvalidResponse();
+            foreach (var message in responses)
+            {
+                if (message is null || !IsId(message.Id) || !publicMessages.TryAdd(message.Id, message) ||
+                    message.Mentions is null || message.Mentions.Any(mention => mention is null || !IsId(mention.Id)) ||
+                    message.Mentions.Select(mention => mention.Id).Distinct(StringComparer.Ordinal).Count() !=
+                    message.Mentions.Count ||
+                    message.MentionRoles is null || message.MentionRoles.Any(id => !IsId(id)) ||
+                    message.MentionRoles.Distinct(StringComparer.Ordinal).Count() != message.MentionRoles.Count)
+                    return null;
 
-            if (message.Content is null || message.Timestamp == default)
-                return InvalidResponse();
+                if (message.MessageReference is { } reference &&
+                    (!IsId(reference.ChannelId) || (reference.MessageId is not null && !IsId(reference.MessageId)) ||
+                     reference.Type is not (0 or 1)))
+                    return null;
+            }
         }
 
-        if (result.Messages.Select(message => message.Id).Distinct(StringComparer.Ordinal).Count() !=
-            result.Messages.Count)
-            return InvalidResponse();
+        var messageIds = new HashSet<string>(StringComparer.Ordinal);
+        var messages = new List<FluxerMessage>(result.Messages.Count);
+        foreach (var message in result.Messages)
+        {
+            if (message is null || !IsId(message.Id) || message.ChannelId != channelId || !IsId(message.AuthorId) ||
+                !messageIds.Add(message.Id) || message.Content is null || message.Timestamp == default ||
+                message.Attachments is null ||
+                message.Attachments.Any(attachment => attachment is null || !IsId(attachment.Id) ||
+                                                      attachment.Filename is null))
+                return null;
 
-        return result;
+            if (!publicMessages.TryGetValue(message.Id, out var publicMessage) && result.MessageResponses is not null)
+                return null;
+
+            messages.Add(new FluxerMessage
+            {
+                Id = message.Id,
+                ChannelId = message.ChannelId,
+                AuthorId = message.AuthorId,
+                AuthorUsername = message.AuthorUsername,
+                AuthorGlobalName = message.AuthorGlobalName,
+                Content = message.Content,
+                Timestamp = message.Timestamp,
+                Attachments = message.Attachments,
+                MessageReference = publicMessage?.MessageReference,
+                MentionUserIds = publicMessage?.Mentions.Select(mention => mention.Id).ToArray(),
+                MentionRoleIds = publicMessage?.MentionRoles,
+                MentionEveryone = publicMessage?.MentionEveryone,
+                EditedTimestamp = publicMessage?.EditedTimestamp
+            });
+        }
+
+        return messages.AsReadOnly();
     }
 
     private static string PageQuery(FluxerPageRequest page, int maximum)

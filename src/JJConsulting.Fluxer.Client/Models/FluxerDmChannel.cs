@@ -8,4 +8,6 @@ public sealed class FluxerDmChannel
     public required IReadOnlyList<string> RecipientIds { get; init; }
     public IReadOnlyList<FluxerUserSummary> Recipients { get; init; } = [];
     public string? LastMessageId { get; init; }
+    public string? Name { get; init; }
+    public string? OwnerId { get; init; }
 }

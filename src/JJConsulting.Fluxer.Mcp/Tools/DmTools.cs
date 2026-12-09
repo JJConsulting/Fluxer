@@ -1,8 +1,6 @@
 using System.ComponentModel;
-using System.Globalization;
 using JJConsulting.Fluxer.Client;
 using JJConsulting.Fluxer.Client.Models;
-using JJConsulting.Fluxer.Mcp.Authentication;
 using JJConsulting.Fluxer.Mcp.Models;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
@@ -10,7 +8,7 @@ using ModelContextProtocol.Server;
 namespace JJConsulting.Fluxer.Mcp.Tools;
 
 [McpServerToolType]
-public sealed class DmTools(IHttpContextAccessor accessor, FluxerAdminClient admin) : FluxerToolBase(accessor)
+internal sealed class DmTools(ConversationAccess access, FluxerAdminClient admin) : FluxerToolBase(access)
 {
     [McpServerTool(Name = "list_my_dm_channels", ReadOnly = true, OpenWorld = false, UseStructuredContent = true)]
     [McpMeta("securitySchemes", JsonValue = """[{"type":"oauth2","scopes":["identify"]}]""")]
@@ -21,15 +19,11 @@ public sealed class DmTools(IHttpContextAccessor accessor, FluxerAdminClient adm
     {
         var userId = UserId();
         ValidatePage(limit, 200, before);
-        var result =
-            await admin.GetIndividualDmPageAsync(userId, new FluxerPageRequest(limit, before: before),
-                cancellationToken);
-        if (result is not FluxerDmPage page) throw Unavailable();
-        if (page.Channels.Any(channel => !IsAuthorized(channel, userId)))
-            throw Denied();
+        var page = await Access.AuthorizedDmPageAsync(new FluxerPageRequest(limit, before: before),
+            cancellationToken);
         return new DmChannels
         {
-            Channels = page.Channels.Select(c => ProjectChannel(c, userId)).ToArray(),
+            Channels = page.Channels.Select(c => ConversationAccess.ProjectDmChannel(c, userId)).ToArray(),
             NextBefore = page.Channels.Count == 0 ? null : page.Channels.MinBy(c => long.Parse(c.ChannelId))!.ChannelId
         };
     }
@@ -43,8 +37,8 @@ public sealed class DmTools(IHttpContextAccessor accessor, FluxerAdminClient adm
     {
         UserId();
         ValidatePage(limit, 100, before);
-        ValidateRange(start, end);
-        var channel = await AuthorizedChannelAsync(channelId, cancellationToken);
+        ConversationAccess.ValidateRange(start, end);
+        var channel = await Access.AuthorizedDmAsync(channelId, cancellationToken);
         return await ReadMessagesAsync(channel, limit, before, start, end, cancellationToken);
     }
 
@@ -56,10 +50,10 @@ public sealed class DmTools(IHttpContextAccessor accessor, FluxerAdminClient adm
         CancellationToken cancellationToken = default)
     {
         var userId = UserId();
-        ValidateQuery(query);
+        ConversationAccess.ValidateQuery(query);
         ValidatePage(limit, 50, null);
-        var channels = await AuthorizedChannelsAsync(cancellationToken);
-        var matches = channels.Select(c => ProjectChannel(c, userId)).Where(c =>
+        var channels = await Access.AuthorizedDmsAsync(cancellationToken);
+        var matches = channels.Select(c => ConversationAccess.ProjectDmChannel(c, userId)).Where(c =>
             c.OtherUserId == query || c.Username?.Contains(query, StringComparison.OrdinalIgnoreCase) == true ||
             c.DisplayName?.Contains(query, StringComparison.OrdinalIgnoreCase) == true).ToArray();
         return new DmContacts
@@ -79,7 +73,7 @@ public sealed class DmTools(IHttpContextAccessor accessor, FluxerAdminClient adm
     {
         var userId = UserId();
         ValidatePage(limit, 20, null);
-        var channels = await AuthorizedChannelsAsync(cancellationToken);
+        var channels = await Access.AuthorizedDmsAsync(cancellationToken);
         var conversations = new List<DmConversation>();
         foreach (var channel in channels
                      .OrderByDescending(c => c.LastMessageId is null ? 0 : long.Parse(c.LastMessageId)).Take(limit))
@@ -87,7 +81,7 @@ public sealed class DmTools(IHttpContextAccessor accessor, FluxerAdminClient adm
             var page = await ReadMessagesAsync(channel, 1, null, null, null, cancellationToken);
             conversations.Add(new DmConversation
             {
-                Channel = ProjectChannel(channel, userId),
+                Channel = ConversationAccess.ProjectDmChannel(channel, userId),
                 LatestMessage = page.Messages.SingleOrDefault()
             });
         }
@@ -107,16 +101,11 @@ public sealed class DmTools(IHttpContextAccessor accessor, FluxerAdminClient adm
         string? before = null, CancellationToken cancellationToken = default)
     {
         var userId = UserId();
-        ValidateRange(start, end);
+        ConversationAccess.ValidateRange(start, end);
         ValidatePage(limit, 20, before);
-        var result =
-            await admin.GetIndividualDmPageAsync(userId, new FluxerPageRequest(limit, before: before),
-                cancellationToken);
-        if (result is not FluxerDmPage page)
-            throw Unavailable();
-        if (page.Channels.Any(c => !IsAuthorized(c, userId)))
-            throw Denied();
-        
+        var page = await Access.AuthorizedDmPageAsync(new FluxerPageRequest(limit, before: before),
+            cancellationToken);
+
         var conversations = new List<DmConversationActivity>();
         foreach (var channel in page.Channels)
         {
@@ -124,7 +113,7 @@ public sealed class DmTools(IHttpContextAccessor accessor, FluxerAdminClient adm
             if (messages.Messages.Count > 0 || messages.HasMore)
                 conversations.Add(new DmConversationActivity
                 {
-                    Channel = ProjectChannel(channel, userId),
+                    Channel = ConversationAccess.ProjectDmChannel(channel, userId),
                     Messages = messages
                 });
         }
@@ -149,11 +138,11 @@ public sealed class DmTools(IHttpContextAccessor accessor, FluxerAdminClient adm
     public async Task<DmSearch> SearchAsync(string channelId, string query, int limit = 25,
         CancellationToken cancellationToken = default)
     {
-        UserId();
-        ValidateQuery(query);
+        var userId = UserId();
+        ConversationAccess.ValidateQuery(query);
         ValidatePage(limit, 100, null);
 
-        var channel = await AuthorizedChannelAsync(channelId, cancellationToken);
+        var channel = await Access.AuthorizedDmAsync(channelId, cancellationToken);
         var result = await admin.SearchMessagesAsync(channel.ChannelId, query, limit, cancellationToken);
 
         if (result is not FluxerMessageSearch search)
@@ -161,126 +150,13 @@ public sealed class DmTools(IHttpContextAccessor accessor, FluxerAdminClient adm
         return new DmSearch
         {
             ChannelId = channel.ChannelId,
-            Messages = search.Messages.Select(m => ProjectMessage(m, channel)).ToArray(),
+            Messages = search.Messages.Select(m => ConversationAccess.ProjectDmMessage(m, channel, userId)).ToArray(),
             Total = search.Total,
             Truncated = search.Total > search.Messages.Count
         };
     }
 
-    private async Task<DmMessages> ReadMessagesAsync(FluxerDmChannel channel, int limit, string? before,
-        DateTimeOffset? start, DateTimeOffset? end, CancellationToken ct)
-    {
-        if (end is not null)
-        {
-            var boundary = TimeCursor(end.Value);
-            if (before is null || long.Parse(boundary) < long.Parse(before)) before = boundary;
-        }
-
-        var result = await admin.GetMessagesAsync(channel.ChannelId, new FluxerPageRequest(limit, before: before), ct);
-        if (result is not FluxerMessagePage page) 
-            throw Unavailable();
-        var messages = page.Messages
-            .Where(m => (start is null || m.Timestamp >= start) && (end is null || m.Timestamp < end))
-            .OrderBy(m => m.Timestamp).ThenBy(m => long.Parse(m.Id)).Select(m => ProjectMessage(m, channel)).ToArray();
-        var more = page.HasMore && (start is null || page.Messages.All(m => m.Timestamp >= start));
-        return new DmMessages
-        {
-            Messages = messages,
-            HasMore = more,
-            NextBefore = !more || page.Messages.Count == 0 ? null : page.Messages.MinBy(m => long.Parse(m.Id))!.Id
-        };
-    }
-
-    private async Task<IReadOnlyList<FluxerDmChannel>> AuthorizedChannelsAsync(CancellationToken ct)
-    {
-        var userId = UserId();
-        var result = await admin.GetAllIndividualDmsAsync(userId, ct);
-
-        if (result is not IReadOnlyList<FluxerDmChannel> channels)
-            throw Unavailable();
-        if (channels.Any(c => !IsAuthorized(c, userId)))
-            throw Denied();
-        return channels;
-    }
-
-    private async Task<FluxerDmChannel> AuthorizedChannelAsync(string id, CancellationToken ct)
-    {
-        if (!FluxerOptions.IsId(id)) 
-            throw Denied();
-        
-        return (await AuthorizedChannelsAsync(ct)).SingleOrDefault(c => c.ChannelId == id) ?? throw Denied();
-    }
-
-    private static DmChannel ProjectChannel(FluxerDmChannel channel, string userId)
-    {
-        var otherId = channel.RecipientIds.Single(id => id != userId);
-        var other = channel.Recipients.SingleOrDefault(r => r.Id == otherId);
-        return new DmChannel
-        {
-            Id = channel.ChannelId,
-            OtherUserId = otherId,
-            Username = other?.Username,
-            DisplayName = Name(other?.GlobalName, other?.Username),
-            LastMessageAt = channel.LastMessageId is null
-                ? null
-                : DateTimeOffset.FromUnixTimeMilliseconds((long.Parse(channel.LastMessageId) >> 22) + 1420070400000L)
-        };
-    }
-
-    private static DmMessage ProjectMessage(FluxerMessage message, FluxerDmChannel channel)
-    {
-        var author = channel.Recipients.SingleOrDefault(r => r.Id == message.AuthorId);
-        return new DmMessage
-        {
-            Id = message.Id,
-            AuthorId = message.AuthorId,
-            Text = message.Content,
-            Timestamp = message.Timestamp,
-            AuthorName = Name(message.AuthorGlobalName, message.AuthorUsername) ??
-                         Name(author?.GlobalName, author?.Username)
-        };
-    }
-
-    private static string? Name(string? displayName, string? username) =>
-        string.IsNullOrWhiteSpace(displayName) ? username : displayName;
-
-    private static bool IsAuthorized(FluxerDmChannel channel, string userId)
-    {
-        if (channel is not { ChannelType: 1, ChannelNsfw: false, RecipientIds.Count: 2 }) 
-            return false;
-
-        if (channel.RecipientIds.Distinct(StringComparer.Ordinal).Count() != 2)
-            return false;
-        
-        return channel.RecipientIds.Contains(userId);
-    }
-
-    private static void ValidateQuery(string query)
-    {
-        if (string.IsNullOrWhiteSpace(query) || query.Length > 200)
-            throw new McpException("Search text must contain 1-200 characters.");
-    }
-
-    private static void ValidateRange(DateTimeOffset? start, DateTimeOffset? end)
-    {
-        if (start is null && end is null) 
-            return;
-        if (start is null || end is null)
-            throw new McpException("Supply start before end, both with UTC offsets, from 2015 onward.");
-
-        if (start >= end || start < DateTimeOffset.FromUnixTimeMilliseconds(1420070400000L))
-            throw new McpException("Supply start before end, both with UTC offsets, from 2015 onward.");
-        TimeCursor(end.Value);
-    }
-
-    private static string TimeCursor(DateTimeOffset end)
-    {
-        var milliseconds = end.ToUnixTimeMilliseconds() - 1420070400000L;
-        if (end.UtcTicks % TimeSpan.TicksPerMillisecond != 0) milliseconds++;
-        if (milliseconds is < 0 or > long.MaxValue >> 22)
-            throw new McpException("Date is outside the Fluxer ID range.");
-        return (milliseconds << 22).ToString(CultureInfo.InvariantCulture);
-    }
-
-    private static McpException Denied() => new("Channel access could not be verified.");
+    private Task<DmMessages> ReadMessagesAsync(FluxerDmChannel channel, int limit, string? before,
+        DateTimeOffset? start, DateTimeOffset? end, CancellationToken ct) =>
+        Access.ReadChannelMessagesAsync(channel, limit, before, start, end, ct);
 }

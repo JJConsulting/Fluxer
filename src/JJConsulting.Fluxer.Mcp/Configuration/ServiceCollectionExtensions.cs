@@ -36,11 +36,16 @@ internal static class ServiceCollectionExtensions
             .AddScheme<AuthenticationSchemeOptions, FluxerAuthenticationHandler>(FluxerOptions.Scheme, _ => { });
         
         services.AddHttpContextAccessor();
+        services.AddScoped<ConversationAccess>();
         services.AddMcpServer()
             .WithHttpTransport(options => options.Stateless = true)
             .WithTools<IdentityTools>()
             .WithTools<DmTools>()
-            .WithTools<GuildTools>();
+            .WithTools<GuildTools>()
+            .WithTools<GroupDmTools>()
+            .WithTools<MessageTools>()
+            .WithTools<OverviewTools>()
+            .WithTools<PeopleTools>();
 
         return services;
     }

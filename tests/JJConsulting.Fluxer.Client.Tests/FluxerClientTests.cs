@@ -38,8 +38,7 @@ public class FluxerClientTests
                 id, channel_id = ChannelId, author_id = UserId, content = "sentinel-message-content",
                 timestamp = "2026-11-11T12:00:00.000Z", attachments = Array.Empty<object>()
             }),
-            has_more = more,
-            message_responses = Array.Empty<object>()
+            has_more = more
         });
     }
 
@@ -645,6 +644,292 @@ public class FluxerClientTests
         var result = await client.GetReadableChannelsAsync("3000", UserId, OAuthToken);
         Assert.Equal(FluxerFailure.InvalidResponse, Assert.IsType<FluxerError>(result.Value).Failure);
         Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task Message_Pages_And_Search_Merge_Public_Fields_By_Id_And_Omit_Attachment_Urls()
+    {
+        const string publicMessages = """
+            [
+              {"id":"12","mentions":[],"mention_roles":[],"mention_everyone":false,"edited_timestamp":null},
+              {"id":"11","mentions":[{"id":"21","username":"user"}],"mention_roles":["22"],
+               "mention_everyone":true,"message_reference":{"channel_id":"23","message_id":"24","type":1},
+               "edited_timestamp":"2026-11-11T13:00:00Z"}
+            ]
+            """;
+        const string attachments = """
+            [{"id":"31","filename":"photo.jpg","content_type":"image/jpeg","size":123,
+              "url":"https://cdn.example/private"},
+             {"id":"32","filename":"file","content_type":null,"size":null}]
+            """;
+        var messages = $"[{AdminMessage("11", attachments)},{AdminMessage("12")}]";
+        using var handler = new ScriptedHandler(
+            (_, _) => Task.FromResult(Json($$"""{"messages":{{messages}},"has_more":true,"message_responses":{{publicMessages}}}""")),
+            (_, _) => Task.FromResult(Json($$"""{"messages":{{messages}},"total":3,"message_responses":{{publicMessages}}}""")));
+        using var http = new HttpClient(handler);
+        var client = Admin(http);
+
+        var page = Success(await client.GetMessagesAsync(ChannelId));
+        var search = Success(await client.SearchMessagesAsync(ChannelId, "two words"));
+        Assert.True(page.HasMore);
+        Assert.Equal(3, search.Total);
+        Assert.Equal($"https://fluxer.example/api/prefix/v1/admin/messages?channel_id={ChannelId}&q=two%20words&limit=25",
+            handler.Requests[1].Url);
+        foreach (var result in new[] { page.Messages, search.Messages })
+        {
+            Assert.Equal(["11", "12"], result.Select(message => message.Id));
+            var first = result[0];
+            Assert.Equal(["21"], first.MentionUserIds);
+            Assert.Equal(["22"], first.MentionRoleIds);
+            Assert.True(first.MentionEveryone);
+            Assert.Equal(new DateTimeOffset(2026, 11, 11, 13, 0, 0, TimeSpan.Zero), first.EditedTimestamp);
+            var reference = Assert.IsType<FluxerMessageReference>(first.MessageReference);
+            Assert.Equal(("24", "23", 1), (reference.MessageId, reference.ChannelId, reference.Type));
+            Assert.Equal(("31", "photo.jpg", "image/jpeg", 123L),
+                (first.Attachments[0].Id, first.Attachments[0].Filename, first.Attachments[0].ContentType,
+                    first.Attachments[0].Size));
+            Assert.Null(first.Attachments[1].ContentType);
+            Assert.Null(first.Attachments[1].Size);
+            Assert.DoesNotContain("cdn.example", JsonSerializer.Serialize(first));
+            Assert.Null(typeof(FluxerAttachment).GetProperty("Url"));
+
+            Assert.Empty(result[1].MentionUserIds!);
+            Assert.Empty(result[1].MentionRoleIds!);
+            Assert.False(result[1].MentionEveryone);
+            Assert.Null(result[1].EditedTimestamp);
+            Assert.Null(result[1].MessageReference);
+        }
+    }
+
+    [Fact]
+    public async Task Absent_Public_Message_Responses_Leave_Mentions_Unknown()
+    {
+        using var handler = new ScriptedHandler(
+            (_, _) => Task.FromResult(Json(Messages(false, "11"))),
+            (_, _) => Task.FromResult(Json($$"""{"messages":[{{AdminMessage("11")}}],"total":1}""")));
+        using var http = new HttpClient(handler);
+        var client = Admin(http);
+        var page = Success(await client.GetMessagesAsync(ChannelId));
+        var search = Success(await client.SearchMessagesAsync(ChannelId, "text"));
+
+        foreach (var message in page.Messages.Concat(search.Messages))
+        {
+            Assert.Null(message.MentionUserIds);
+            Assert.Null(message.MentionRoleIds);
+            Assert.Null(message.MentionEveryone);
+            Assert.Null(message.MessageReference);
+            Assert.Null(message.EditedTimestamp);
+            Assert.Empty(message.Attachments);
+        }
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("[null,null]")]
+    [InlineData("""[{"id":"11","mentions":[],"mention_roles":[],"mention_everyone":false},{"id":"11","mentions":[],"mention_roles":[],"mention_everyone":false}]""")]
+    [InlineData("""[{"id":"11","mentions":[],"mention_roles":[],"mention_everyone":false},{"id":"13","mentions":[],"mention_roles":[],"mention_everyone":false}]""")]
+    [InlineData("""[{"id":"11","mentions":[{"id":"0"}],"mention_roles":[],"mention_everyone":false},{"id":"12","mentions":[],"mention_roles":[],"mention_everyone":false}]""")]
+    [InlineData("""[{"id":"11","mentions":[],"mention_roles":["01"],"mention_everyone":false},{"id":"12","mentions":[],"mention_roles":[],"mention_everyone":false}]""")]
+    [InlineData("""[{"id":"11","mentions":[],"mention_roles":[],"mention_everyone":false,"message_reference":{"channel_id":"0","type":0}},{"id":"12","mentions":[],"mention_roles":[],"mention_everyone":false}]""")]
+    public async Task Malformed_Public_Message_Responses_Are_Rejected(string publicMessages)
+    {
+        var body = $$"""
+            {"messages":[{{AdminMessage("11")}},{{AdminMessage("12")}}],"has_more":false,"total":2,
+             "message_responses":{{publicMessages}}}
+            """;
+        using var handler = new ScriptedHandler(
+            (_, _) => Task.FromResult(Json(body)), (_, _) => Task.FromResult(Json(body)));
+        using var http = new HttpClient(handler);
+        var client = Admin(http);
+
+        AssertInvalidResponse(await client.GetMessagesAsync(ChannelId));
+        AssertInvalidResponse(await client.SearchMessagesAsync(ChannelId, "text"));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[null]")]
+    [InlineData("""[{"id":"0","filename":"file"}]""")]
+    [InlineData("""[{"id":"10","filename":null}]""")]
+    public async Task Malformed_Attachments_Are_Rejected(string attachments)
+    {
+        using var handler = new ScriptedHandler(
+            (_, _) => Task.FromResult(Json($$"""{"messages":[{{AdminMessage("11", attachments)}}],"has_more":false}""")));
+        using var http = new HttpClient(handler);
+
+        AssertInvalidResponse(await Admin(http).GetMessagesAsync(ChannelId));
+    }
+
+    [Fact]
+    public async Task Message_Context_Uses_Context_Limit_And_Allows_A_Window_Without_The_Requested_Message()
+    {
+        var body = $$"""
+            {"messages":[{{AdminMessage("11")}},{{AdminMessage("13")}}],"message_id":null,
+             "message_responses":[
+               {"id":"11","mentions":[],"mention_roles":[],"mention_everyone":false},
+               {"id":"13","mentions":[{"id":"15"}],"mention_roles":[],"mention_everyone":true}]}
+            """;
+        using var handler = new ScriptedHandler(
+            (_, _) => Task.FromResult(Json(body)),
+            (_, _) => Task.FromResult(Json("""{"messages":[],"message_id":null}""")),
+            (_, _) => Task.FromResult(Json($$"""{"messages":[{{AdminMessage("13")}}],"message_id":"13"}""")));
+        using var http = new HttpClient(handler);
+        var client = Admin(http);
+
+        var window = Success(await client.GetMessageContextAsync(ChannelId, "12", 2));
+        Assert.Equal(($"https://fluxer.example/api/prefix/v1/admin/channels/{ChannelId}/messages/12?context_limit=2",
+            $"Admin {AdminKey}"), handler.Requests[0]);
+        Assert.Null(window.MessageId);
+        Assert.Equal(["11", "13"], window.Messages.Select(message => message.Id));
+        Assert.Equal(["15"], window.Messages[1].MentionUserIds);
+        Assert.Empty(Success(await client.GetMessageContextAsync("123", "12")).Messages);
+        Assert.EndsWith("/123/messages/12?context_limit=50", handler.Requests[1].Url);
+        Assert.Equal("13", Success(await client.GetMessageContextAsync(ChannelId, "13")).MessageId);
+    }
+
+    [Fact]
+    public async Task Message_Context_Rejects_Another_Channel_Duplicate_Messages_And_Excess_Messages()
+    {
+        var message = AdminMessage("11");
+        using var handler = new ScriptedHandler(
+            (_, _) => Task.FromResult(Json($$"""{"messages":[{{AdminMessage("11", channelId: "123")}}]}""")),
+            (_, _) => Task.FromResult(Json($$"""{"messages":[{{message}},{{message}}]}""")),
+            (_, _) => Task.FromResult(Json($$"""{"messages":[{{message}},{{AdminMessage("12")}}]}""")),
+            (_, _) => Task.FromResult(Json($$"""{"messages":[{{message}}],"message_id":"0"}""")));
+        using var http = new HttpClient(handler);
+        var client = Admin(http);
+
+        AssertInvalidResponse(await client.GetMessageContextAsync(ChannelId, "11"));
+        AssertInvalidResponse(await client.GetMessageContextAsync(ChannelId, "11"));
+        AssertInvalidResponse(await client.GetMessageContextAsync(ChannelId, "11", 1));
+        AssertInvalidResponse(await client.GetMessageContextAsync(ChannelId, "11"));
+    }
+
+    [Fact]
+    public async Task Group_Dms_Use_An_Unpaged_Request_And_Can_Omit_The_Queried_User_From_Recipients()
+    {
+        const string body = """
+            {"channels":[{"channel_id":"11","channel_type":3,"channel_nsfw":false,"recipient_ids":["22","23"],
+                          "recipients":[{"id":"22","username":"other","global_name":"Other"}],
+                          "last_message_id":"33","name":"Group name","owner_id":"22"}]}
+            """;
+        using var handler = new ScriptedHandler((_, _) => Task.FromResult(Json(body)));
+        using var http = new HttpClient(handler);
+
+        var channel = Assert.Single(Success(await Admin(http).GetGroupDmsAsync(UserId)));
+        Assert.Equal(($"https://fluxer.example/api/prefix/v1/admin/users/{UserId}/dm-channels?type=group_dm",
+            $"Admin {AdminKey}"), Assert.Single(handler.Requests));
+        Assert.Equal("Group name", channel.Name);
+        Assert.Equal("22", channel.OwnerId);
+        Assert.DoesNotContain(UserId, channel.RecipientIds);
+    }
+
+    [Theory]
+    [InlineData("""{"channel_id":"11","channel_type":1,"recipient_ids":["22"]}""")]
+    [InlineData("""{"channel_id":"11","channel_type":3,"recipient_ids":["22","22"]}""")]
+    [InlineData("""{"channel_id":"11","channel_type":3,"recipient_ids":["22"],"recipients":[{"id":"23","username":"other"}]}""")]
+    [InlineData("""{"channel_id":"11","channel_type":3,"recipient_ids":[],"owner_id":"0"}""")]
+    [InlineData("""{"channel_id":"11","channel_type":3,"recipient_ids":[]},{"channel_id":"11","channel_type":3,"recipient_ids":[]}""")]
+    public async Task Invalid_Group_Dms_Are_Rejected(string channels)
+    {
+        using var handler = new ScriptedHandler(
+            (_, _) => Task.FromResult(Json($$"""{"channels":[{{channels}}]}""")));
+        using var http = new HttpClient(handler);
+
+        AssertInvalidResponse(await Admin(http).GetGroupDmsAsync(UserId));
+    }
+
+    [Fact]
+    public async Task Group_Dm_List_Rejects_More_Than_One_Thousand_Channels()
+    {
+        var channels = JsonSerializer.Serialize(Enumerable.Range(1, 1_001).Select(id => new
+        {
+            channel_id = id.ToString(),
+            channel_type = 3,
+            recipient_ids = Array.Empty<string>()
+        }));
+        using var handler = new ScriptedHandler((_, _) => Task.FromResult(Json($$"""{"channels":{{channels}}}""")));
+        using var http = new HttpClient(handler);
+
+        AssertInvalidResponse(await Admin(http).GetGroupDmsAsync(UserId));
+    }
+
+    [Fact]
+    public async Task Guild_Members_Page_Maps_Users_And_Uses_The_Requested_Limit_And_Offset()
+    {
+        const string body = """
+            {"members":[{"user":{"id":"41","username":"user","global_name":"Display"},"nick":"Nick","roles":["42"]}],
+             "total":5,"limit":2,"offset":3}
+            """;
+        using var handler = new ScriptedHandler(
+            (_, _) => Task.FromResult(Json(body)),
+            (_, _) => Task.FromResult(Json("""{"members":[{"user":{"id":"43"},"roles":[]}]}""")));
+        using var http = new HttpClient(handler);
+        var client = Admin(http);
+
+        var page = Success(await client.GetGuildMembersPageAsync("40", limit: 2, offset: 3));
+        Assert.Equal(("https://fluxer.example/api/prefix/v1/admin/guilds/40/members?limit=2&offset=3",
+            $"Admin {AdminKey}"), handler.Requests[0]);
+        Assert.Equal(5, page.Total);
+        var member = Assert.Single(page.Members);
+        Assert.Equal(("41", "user", "Display", "Nick"), (member.UserId, member.Username, member.GlobalName, member.Nick));
+        Assert.Equal(["42"], member.Roles);
+
+        var defaultPage = Success(await client.GetGuildMembersPageAsync("40"));
+        Assert.EndsWith("/40/members?limit=200&offset=0", handler.Requests[1].Url);
+        Assert.Null(defaultPage.Total);
+        Assert.Null(Assert.Single(defaultPage.Members).Username);
+    }
+
+    [Theory]
+    [InlineData("""{"members":[{"user":{"id":"0"},"roles":[]}]}""")]
+    [InlineData("""{"members":[{"user":{"id":"41"},"roles":["0"]}]}""")]
+    [InlineData("""{"members":[{"user":{"id":"41"},"roles":null}]}""")]
+    [InlineData("""{"members":[{"user":{"id":"41"},"roles":[]}],"total":3}""")]
+    [InlineData("""{"members":[],"limit":1,"offset":0}""")]
+    [InlineData("""{"members":[{"user":{"id":"41"},"roles":[]},{"user":{"id":"41"},"roles":[]}]}""")]
+    [InlineData("""{"members":[{"user":{"id":"41"},"roles":[]},{"user":{"id":"42"},"roles":[]},{"user":{"id":"43"},"roles":[]}]}""")]
+    public async Task Invalid_Guild_Member_Pages_Are_Rejected(string body)
+    {
+        using var handler = new ScriptedHandler((_, _) => Task.FromResult(Json(body)));
+        using var http = new HttpClient(handler);
+
+        AssertInvalidResponse(await Admin(http).GetGuildMembersPageAsync("40", limit: 2, offset: 3));
+    }
+
+    [Fact]
+    public async Task New_Admin_Operations_Reject_Invalid_Arguments_Before_Http()
+    {
+        using var handler = new ScriptedHandler();
+        using var http = new HttpClient(handler);
+        var client = Admin(http);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => client.GetMessageContextAsync("01", "11"));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.GetMessageContextAsync(ChannelId, "1/2"));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.GetMessageContextAsync(ChannelId, "11", 0));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.GetMessageContextAsync(ChannelId, "11", 101));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.GetGroupDmsAsync("0"));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.GetGuildMembersPageAsync("0"));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.GetGuildMembersPageAsync("40", limit: 0));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.GetGuildMembersPageAsync("40", limit: 201));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.GetGuildMembersPageAsync("40", offset: -1));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    private static string AdminMessage(string id, string attachments = "[]", string channelId = ChannelId)
+    {
+        return $$"""
+            {"id":"{{id}}","channel_id":"{{channelId}}","author_id":"{{UserId}}","content":"fixture",
+             "timestamp":"2026-11-11T12:00:00Z","attachments":{{attachments}}}
+            """;
+    }
+
+    private static void AssertInvalidResponse<T>(FluxerResult<T> result)
+    {
+        var error = Assert.IsType<FluxerError>(result.Value);
+        Assert.Equal(FluxerFailure.InvalidResponse, Assert.IsType<FluxerLocalError>(error.Value).Failure);
     }
 
     private static T Success<T>(FluxerResult<T> result)

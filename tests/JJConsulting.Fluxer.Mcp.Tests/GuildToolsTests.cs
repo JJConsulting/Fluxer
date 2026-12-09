@@ -68,9 +68,9 @@ public sealed class GuildToolsTests
             ((ClaimsIdentity)accessor.HttpContext.User.Identity!).RemoveClaim(
                 accessor.HttpContext.User.FindAll("scope").Single(claim => claim.Value == "guilds"));
         accessor.HttpContext.Request.Headers.Authorization = "Bearer first-user-token";
-        var tools = new GuildTools(accessor,
-            factory.Services.GetRequiredService<IOptions<FluxerClientOptions>>(),
-            factory.Services.GetRequiredService<FluxerAdminClient>());
+        var admin = factory.Services.GetRequiredService<FluxerAdminClient>();
+        var tools = new GuildTools(new ConversationAccess(accessor,
+            factory.Services.GetRequiredService<IOptions<FluxerClientOptions>>(), admin), admin);
         if (!readable)
         {
             await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => tools.MessagesAsync("3000", "4000"));
@@ -82,8 +82,9 @@ public sealed class GuildToolsTests
         var messages = await tools.MessagesAsync("3000", "4000");
         Assert.Equal(messageVisible ? 1 : 0, messages.Messages.Count);
         Assert.All(messages.Messages, message => Assert.Equal(authorId, message.AuthorId));
-        Assert.True(messages.HasMore);
-        Assert.Equal("2000", messages.NextBefore);
+        // Crossing the history cutoff ends pagination without exposing the hidden message's ID.
+        Assert.Equal(messageVisible, messages.HasMore);
+        Assert.Equal(messageVisible ? "2000" : null, messages.NextBefore);
         Assert.Equal(1, factory.Fluxer.MessageReads);
     }
 

@@ -34,6 +34,8 @@ public sealed class McpFactory(string? publicUrl = null) : WebApplicationFactory
             services.AddHttpClient(FluxerOptions.Scheme).ConfigurePrimaryHttpMessageHandler(() => Fluxer);
             services.AddHttpClient<FluxerAdminClient>()
                 .ConfigurePrimaryHttpMessageHandler(() => Fluxer);
+            services.AddHttpClient<FluxerIdentityClient>()
+                .ConfigurePrimaryHttpMessageHandler(() => Fluxer);
         });
     }
 
@@ -54,6 +56,17 @@ public sealed class McpFactory(string? publicUrl = null) : WebApplicationFactory
         }), Encoding.UTF8, "application/json");
         return client.SendAsync(request);
     }
+
+    public static async Task<JsonElement> ToolResultAsync(HttpClient client, string name, object? arguments = null)
+    {
+        using var response = await ToolAsync(client, "first-user-token", name, arguments);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        var payload = body.StartsWith("data:") || body.StartsWith("event:")
+            ? body.Split('\n').First(line => line.StartsWith("data:"))[5..].Trim() : body;
+        using var document = JsonDocument.Parse(payload);
+        return document.RootElement.GetProperty("result").Clone();
+    }
 }
 
 public sealed class FakeFluxer : HttpMessageHandler
@@ -66,6 +79,7 @@ public sealed class FakeFluxer : HttpMessageHandler
     public HttpStatusCode IntrospectionStatus = HttpStatusCode.OK;
     public string? IntrospectionBody;
     public bool ThrowOnIntrospection;
+    public Func<string, HttpResponseMessage>? UserInfo;
     public int? ChannelType = 1;
     public bool? Nsfw = false;
     public string[]? Recipients;
@@ -101,6 +115,8 @@ public sealed class FakeFluxer : HttpMessageHandler
     public int MessageReads;
     public int Introspections;
     public readonly List<string> DmUsers = [];
+    // Extra Admin API routes for new tests; the first non-null response wins before the built-in routes.
+    public readonly List<Func<HttpRequestMessage, HttpResponseMessage?>> Routes = [];
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
@@ -157,6 +173,14 @@ public sealed class FakeFluxer : HttpMessageHandler
                 Headers = { Location = new Uri("https://unapproved.test/") }
             };
         }
+        if (path == "/api/v1/oauth2/userinfo")
+        {
+            Assert.True(request.Headers.Authorization is { Scheme: "Bearer", Parameter: not null });
+            var token = request.Headers.Authorization!.Parameter!;
+            var id = Claims.TryGetValue("sub", out var subject) ? (string)subject! :
+                token == "second-user-token" ? "567" : "456";
+            return UserInfo?.Invoke(token) ?? Json(new { sub = id, id, username = "fixture", global_name = "Fixture User" });
+        }
         if (path == "/api/v1/guilds/3000")
         {
             Assert.True(request.Headers.Authorization is { Scheme: "Bearer", Parameter: "first-user-token" });
@@ -169,6 +193,9 @@ public sealed class FakeFluxer : HttpMessageHandler
         }
         Assert.StartsWith("/api/v1/admin/", path);
         Assert.True(request.Headers.Authorization is { Scheme: "Admin", Parameter: "fixture-admin" });
+        foreach (var route in Routes)
+            if (route(request) is { } routed)
+                return routed;
         if (path.EndsWith("/guilds"))
         {
             Assert.Equal("456", path.Split('/')[5]);
@@ -187,6 +214,9 @@ public sealed class FakeFluxer : HttpMessageHandler
             var user = path.Split('/')[5];
             DmUsers.Add(user);
             var query = QueryHelpers.ParseQuery(request.RequestUri.Query);
+            // Group DMs are served through Routes in the tests that need them.
+            if (query["type"] == "group_dm")
+                return Json(new { channels = Array.Empty<object>() });
             var firstPage = !query.ContainsKey("before");
             var laterPage = LaterPage && query.TryGetValue("before", out var before) && before == "1500";
             string[] ids = firstPage || laterPage
@@ -231,7 +261,7 @@ public sealed class FakeFluxer : HttpMessageHandler
         return searching ? Json(new { messages, total = SearchTotal }) : Json(new { messages, has_more = MoreMessages });
     }
 
-    private static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK)
+    public static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json")
     };

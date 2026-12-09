@@ -112,6 +112,7 @@ dotnet test JJConsulting.Fluxer.slnx -c Release --no-build
 
 - Use the `Fluxer` configuration section and its validators with `ValidateOnStart`. Environment variables use the `Fluxer__` prefix.
 - Do not write secrets into `appsettings.json`, fixtures, the README, or commits. Use a local `.env` based on `.env.example` for deployment.
+- Do not create custom HttpClient calls at JJConsulting.Fluxer.Mcp, create them at JJConsulting.Fluxer.Client
 - The container uses port `8080` and an unprivileged user; Compose publishes the port only on loopback. Preserve these choices when changing deployment.
 - Update the README, `OAuth.http`, and examples when changing endpoints, scopes, ACLs, configuration, or public behavior.
 - Do not commit, publish NuGet packages, or deploy as a side effect of a local fix. Existing CI publishes from `main`.

@@ -12,6 +12,10 @@
     </ItemGroup>
 
     <ItemGroup>
+        <InternalsVisibleTo Include="JJConsulting.Fluxer.Mcp.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
         <ProjectReference Include="../JJConsulting.Fluxer.Client/JJConsulting.Fluxer.Client.csproj" />
     </ItemGroup>
 </Project>

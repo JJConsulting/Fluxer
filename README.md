@@ -7,6 +7,8 @@ This repository contains **two separate products** for [Fluxer](https://fluxer.c
 | **1. .NET Client** | `JJConsulting.Fluxer.Client` | NuGet library for Fluxer's identity and Admin REST APIs. Use it in any .NET app; it does not depend on MCP. |
 | **2. MCP Server** | `JJConsulting.Fluxer.Mcp` | ASP.NET Core server (Docker image) that lets AI assistants such as ChatGPT read the signed-in user's Fluxer DMs and guild channels. Uses the Client internally. |
 
+> **Fluxer version:** both products target the latest Fluxer release. The Admin message and DM payloads they rely on were checked against the [`fluxerapp/fluxer`](https://github.com/fluxerapp/fluxer) source at commit `b366c98` (2026-12-09). Older instances may return different payloads and are not supported.
+
 ---
 
 ## 1. .NET Client
@@ -154,17 +156,17 @@ Make sure the callback ChatGPT shows is in `Fluxer__AllowedClientRedirectUris__*
 | `get_my_recent_conversations` | Recently active DMs with previews. |
 | `find_my_dm_contacts` | Find a DM by name, username or ID. |
 | `find_people` | Find people in your individual DMs and non-NSFW guilds by exact ID or partial name. Supply `query` (1–100 characters) and optionally `limit` (1–50, default 20). `truncated` flags a scan or result limit. |
-| `get_my_dm_messages` | Read a DM, optionally by date, with attachment metadata, reply IDs, mentions and edit timestamps when available. |
+| `get_my_dm_messages` | Read a DM, optionally by date, with attachment metadata, mentions, and reply IDs and edit timestamps when the message has them. |
 | `get_my_dm_activity` | Messages across your DMs in a period. |
 | `search_my_dm_messages` | Search text in one DM (max 100, see `Truncated`). |
 | `list_my_guilds` | Guilds you belong to (`NextAfter`). |
 | `list_my_guild_channels` | Non-NSFW text channels you can read. |
 | `get_my_guild_messages` | Read a guild channel, optionally by date (`NextBefore` while `HasMore`). |
 | `search_my_guild_messages` | Search text in one readable guild channel (max 100, see `Truncated`). |
-| `get_message_context` | Messages around one message in a DM or group DM, or in a guild channel with `guildId`. |
+| `get_message_context` | Messages around one message in a DM or group DM, or in a guild channel with `guildId`. `limit` (1–100) is the whole window, including the target message: about half newer, the rest older. A deleted target is simply absent. |
 | `search_my_messages` | Search text across your DMs, group DMs and readable guild channels (`scope`: `all`, `dms`, `guilds`; max 25 channels per call, follow `NextChannelCursor`; check `Complete`). |
 | `get_my_activity` | Messages across your DMs, group DMs and readable guild channels in a period, ordered by latest message (max 25 channels per call, `NextChannelCursor`; per-channel `NextBefore`). |
-| `get_my_mentions` | Messages from others mentioning you or everyone in a period (max 25 channels and 500 messages per channel per call; see `IncompleteChannels`). Fails if the Fluxer instance omits mention data. |
+| `get_my_mentions` | Messages from others mentioning you or everyone in a period (max 25 channels and 500 messages per channel per call; see `IncompleteChannels`). Uses the `message_responses` mention data current Fluxer Admin message endpoints return; it fails instead of guessing if a response omits it. |
 | `list_my_group_dms` | Your non-NSFW group DMs with participants, by recent activity. |
 | `get_my_group_dm_messages` | Read a group DM, optionally by date. |
 | `search_my_group_dm_messages` | Search text in one group DM (max 100, see `Truncated`). |
@@ -173,7 +175,7 @@ Make sure the callback ChatGPT shows is in `Fluxer__AllowedClientRedirectUris__*
 - Only individual or group non-NSFW DMs you participate in and non-NSFW guild text channels are exposed. Guild access follows the user's roles, overwrites and history cutoff.
 - `find_people` uses the existing guild ACLs, including `guild:list:members`. Guild discovery and member paging are each bounded by `Fluxer__MaxDmPages`.
 - Filtered pages may be empty and still have more: keep following the cursor while `HasMore` is true.
-- Group DM tools expose only non-NSFW group DMs you participate in. They need no extra ACL: `user:list:dm_channels` and `message:lookup` already cover them.
+- Group DM tools expose only non-NSFW group DMs you participate in, checked against the group's `recipient_ids` (the Admin API lists every member, including you). They need no extra ACL: `user:list:dm_channels` and `message:lookup` already cover them.
 
 ---
 

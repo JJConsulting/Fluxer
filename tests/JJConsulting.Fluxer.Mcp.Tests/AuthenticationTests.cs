@@ -156,15 +156,23 @@ public sealed class AuthenticationTests
     }
 
     [Fact]
-    public async Task Revocation_Takes_Effect_On_The_Next_Request()
+    public async Task Valid_Tokens_Are_Briefly_Cached_And_Invalid_Tokens_Are_Not()
     {
         using var factory = new McpFactory();
         using var client = factory.Browser();
         using var first = await McpFactory.ToolAsync(client, "first-user-token");
         Assert.Equal(HttpStatusCode.OK, first.StatusCode);
         factory.Fluxer.Claims["active"] = false;
-        using var revoked = await McpFactory.ToolAsync(client, "first-user-token");
-        Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
+        // Revocation takes effect once the short cache entry expires.
+        using var cached = await McpFactory.ToolAsync(client, "first-user-token");
+        Assert.Equal(HttpStatusCode.OK, cached.StatusCode);
+        Assert.Equal(1, factory.Fluxer.Introspections);
+
+        using var unknown = await McpFactory.ToolAsync(client, "second-user-token");
+        using var unknownAgain = await McpFactory.ToolAsync(client, "second-user-token");
+        Assert.Equal(HttpStatusCode.Unauthorized, unknown.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, unknownAgain.StatusCode);
+        Assert.Equal(3, factory.Fluxer.Introspections);
     }
 
     [Fact]

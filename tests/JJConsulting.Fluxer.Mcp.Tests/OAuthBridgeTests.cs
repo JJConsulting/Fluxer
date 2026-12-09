@@ -231,6 +231,40 @@ public sealed class OAuthBridgeTests
     }
 
     [Fact]
+    public async Task Copied_Login_Cookie_Cannot_Mint_A_Second_Code()
+    {
+        using var factory = new McpFactory();
+        using var client = factory.Browser();
+        using var begin = await client.GetAsync(QueryHelpers.AddQueryString("/oauth/authorize", Parameters()));
+        var state = QueryHelpers.ParseQuery(begin.Headers.Location!.Query)["state"].ToString();
+        var cookie = begin.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/auth/fluxer/callback?code=fixture-code&state=" + state);
+            request.Headers.Add("Cookie", cookie);
+            using var response = await client.SendAsync(request);
+            Assert.Equal(attempt == 0 ? HttpStatusCode.Redirect : HttpStatusCode.BadRequest, response.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Abandoned_Authorizations_Do_Not_Block_New_Logins()
+    {
+        using var factory = new McpFactory();
+        using var attacker = factory.Browser();
+        for (var i = 0; i < 1500; i++)
+        {
+            using var response = await attacker.GetAsync(QueryHelpers.AddQueryString("/oauth/authorize", Parameters()));
+            Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        }
+
+        using var browser = factory.Browser(cookies: true);
+        var code = await AuthorizeAsync(browser);
+        using var token = await browser.PostAsync("/oauth/token", new FormUrlEncodedContent(TokenForm(code)));
+        Assert.Equal(HttpStatusCode.OK, token.StatusCode);
+    }
+
+    [Fact]
     public async Task Concurrent_Code_Redemption_Only_Forwards_Once()
     {
         using var factory = new McpFactory();

@@ -1,35 +1,40 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 
 namespace JJConsulting.Fluxer.Mcp.Authentication;
 
-// shortcut: pending logins live in one process; use shared state before running multiple replicas.
-public sealed class OAuthBridge(IOptions<FluxerOptions> settings, IHttpClientFactory clients, IMemoryCache cache)
+// Pending logins travel in an encrypted browser cookie and issued codes are encrypted payloads, so unauthenticated
+// requests cannot exhaust server memory. Only redeemed code IDs are remembered, to enforce single use.
+// Data Protection keys live in this process; use shared keys and state before running multiple replicas.
+public sealed class OAuthBridge(
+    IOptions<FluxerOptions> settings,
+    IHttpClientFactory clients,
+    IDataProtectionProvider protection)
 {
-    private readonly FluxerOptions options = settings.Value;
+    private readonly FluxerOptions _options = settings.Value;
+    private readonly ITimeLimitedDataProtector _logins =
+        protection.CreateProtector("JJConsulting.Fluxer.Mcp.OAuth.Login").ToTimeLimitedDataProtector();
+    private readonly ITimeLimitedDataProtector _codes =
+        protection.CreateProtector("JJConsulting.Fluxer.Mcp.OAuth.Code").ToTimeLimitedDataProtector();
+    private readonly MemoryCache _redeemed = new(new MemoryCacheOptions { SizeLimit = 100_000 });
+    private readonly Lock _redemption = new();
 
     public const string CallbackPath = "/auth/fluxer/callback";
 
-    private sealed record Login(string State, string Challenge, string Callback, string Correlation, string ClientRedirectUri)
-    {
-        public int Used;
-    }
+    private sealed record Login(string Key, string State, string Challenge, string Callback, string ClientRedirectUri);
 
-    private sealed record Code(Login Login, string UpstreamCode)
-    {
-        public int Used;
-    }
+    private sealed record Code(string Id, Login Login, string UpstreamCode);
 
     public IResult Authorize(HttpContext context)
     {
         var query = context.Request.Query;
-        if (query.Any(p => p.Value.Count != 1) || query["client_id"] != options.ClientId ||
-            !options.AllowedClientRedirectUris.Contains(query["redirect_uri"].ToString(), StringComparer.Ordinal))
+        if (query.Any(p => p.Value.Count != 1) || query["client_id"] != _options.ClientId ||
+            !_options.AllowedClientRedirectUris.Contains(query["redirect_uri"].ToString(), StringComparer.Ordinal))
             return Error("invalid_request");
         var state = query["state"].ToString();
         var challenge = query["code_challenge"].ToString();
@@ -42,21 +47,20 @@ public sealed class OAuthBridge(IOptions<FluxerOptions> settings, IHttpClientFac
         if (!challenge.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
             return Error("invalid_request");
 
-        if (query["resource"] != options.GetPublicUrl(context.Request))
+        if (query["resource"] != _options.GetPublicUrl(context.Request))
             return Error("invalid_request");
         if (query["scope"] != FluxerOptions.Scope) return Error("invalid_scope");
 
         var key = Random();
-        var login = new Login(state, challenge, options.GetPublicUrl(context.Request) + CallbackPath, Random(), query["redirect_uri"].ToString());
-        if (!Store("login:" + key, login, TimeSpan.FromMinutes(10)))
-            return Error("temporarily_unavailable", 503);
-        context.Response.Cookies.Append("__Host-FluxerMcp-" + key, login.Correlation,
+        var login = new Login(key, state, challenge, _options.GetPublicUrl(context.Request) + CallbackPath,
+            query["redirect_uri"].ToString());
+        context.Response.Cookies.Append("__Host-FluxerMcp-" + key, Protect(_logins, login, TimeSpan.FromMinutes(10)),
             CorrelationCookie(TimeSpan.FromMinutes(10)));
 
-        return Results.Redirect(QueryHelpers.AddQueryString(options.ApiBaseUrl + "/v1/oauth2/authorize",
+        return Results.Redirect(QueryHelpers.AddQueryString(_options.ApiBaseUrl + "/v1/oauth2/authorize",
             new Dictionary<string, string?>
             {
-                ["client_id"] = options.ClientId, ["redirect_uri"] = login.Callback,
+                ["client_id"] = _options.ClientId, ["redirect_uri"] = login.Callback,
                 ["response_type"] = "code", ["scope"] = FluxerOptions.Scope + " guilds", ["state"] = key,
                 ["code_challenge"] = challenge, ["code_challenge_method"] = "S256", ["prompt"] = "consent"
             }));
@@ -69,32 +73,25 @@ public sealed class OAuthBridge(IOptions<FluxerOptions> settings, IHttpClientFac
         if (query.Any(p => p.Value.Count != 1) || state.Length != 43)
             return Error("invalid_request");
 
-        if (!cache.TryGetValue<Login>("login:" + state, out var login) || login is null)
+        var login = Unprotect<Login>(_logins, context.Request.Cookies["__Host-FluxerMcp-" + state]);
+        if (login is null || login.Key != state)
             return Error("invalid_request");
 
-        if (login.Callback != options.GetPublicUrl(context.Request) + CallbackPath)
+        if (login.Callback != _options.GetPublicUrl(context.Request) + CallbackPath)
             return Error("invalid_request");
 
-        if (context.Request.Cookies["__Host-FluxerMcp-" + state] != login.Correlation)
-            return Error("invalid_request");
-
-        if (Interlocked.Exchange(ref login.Used, 1) != 0)
-            return Error("invalid_request");
-        cache.Remove("login:" + state);
         context.Response.Cookies.Delete("__Host-FluxerMcp-" + state, CorrelationCookie());
         var response = new Dictionary<string, string?>
         {
-            ["state"] = login.State, ["iss"] = options.GetPublicUrl(context.Request)
+            ["state"] = login.State, ["iss"] = _options.GetPublicUrl(context.Request)
         };
         var upstreamCode = query["code"].ToString();
-        if (query.ContainsKey("error") || !Credential(upstreamCode, 256)) response["error"] = "access_denied";
-        else
-        {
-            var code = Random();
-            if (Store("code:" + code, new Code(login, upstreamCode), TimeSpan.FromMinutes(1)))
-                response["code"] = code;
-            else response["error"] = "temporarily_unavailable";
-        }
+        // A copied cookie must not mint more codes: each login is accepted once.
+        var used = Redeem("login:" + login.Key, TimeSpan.FromMinutes(11));
+        if (used is null) response["error"] = "temporarily_unavailable";
+        else if (used == false) return Error("invalid_request");
+        else if (query.ContainsKey("error") || !Credential(upstreamCode, 256)) response["error"] = "access_denied";
+        else response["code"] = Protect(_codes, new Code(Random(), login, upstreamCode), TimeSpan.FromMinutes(1));
 
         return Results.Redirect(QueryHelpers.AddQueryString(login.ClientRedirectUri, response));
     }
@@ -114,27 +111,30 @@ public sealed class OAuthBridge(IOptions<FluxerOptions> settings, IHttpClientFac
         {
             var code = form["code"].ToString();
             var verifier = form["code_verifier"].ToString();
-            if (code.Length != 43 || verifier.Length is < 43 or > 128)
+            if (!Credential(code) || verifier.Length is < 43 or > 128)
                 return Error("invalid_grant");
 
             if (!verifier.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_' or '~'))
                 return Error("invalid_grant");
 
-            if (!cache.TryGetValue<Code>("code:" + code, out var pending) || pending is null)
+            var pending = Unprotect<Code>(_codes, code);
+            if (pending is null)
                 return Error("invalid_grant");
 
             if (form["redirect_uri"] != pending.Login.ClientRedirectUri)
                 return Error("invalid_grant");
 
-            if (pending.Login.Callback != options.GetPublicUrl(context.Request) + CallbackPath)
+            if (pending.Login.Callback != _options.GetPublicUrl(context.Request) + CallbackPath)
                 return Error("invalid_grant");
 
             if (WebEncoders.Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))) != pending.Login.Challenge)
                 return Error("invalid_grant");
 
-            if (Interlocked.Exchange(ref pending.Used, 1) != 0)
+            var redeemed = Redeem("code:" + pending.Id, TimeSpan.FromMinutes(2));
+            if (redeemed is null)
+                return Error("temporarily_unavailable", 503);
+            if (redeemed == false)
                 return Error("invalid_grant");
-            cache.Remove("code:" + code);
             fields["code"] = pending.UpstreamCode;
             fields["redirect_uri"] = pending.Login.Callback;
             fields["code_verifier"] = verifier;
@@ -189,10 +189,10 @@ public sealed class OAuthBridge(IOptions<FluxerOptions> settings, IHttpClientFac
             if (form.Count > 16 || form.Any(p => p.Value.Count != 1 || p.Value.ToString().Length > 4096))
                 return new OAuthError("invalid_request");
 
-            if (form["client_id"] != options.ClientId || form.ContainsKey("client_secret"))
+            if (form["client_id"] != _options.ClientId || form.ContainsKey("client_secret"))
                 return new OAuthError("invalid_request");
 
-            if (form.ContainsKey("resource") && form["resource"] != options.GetPublicUrl(request))
+            if (form.ContainsKey("resource") && form["resource"] != _options.GetPublicUrl(request))
                 return new OAuthError("invalid_request");
             return form;
         }
@@ -204,14 +204,14 @@ public sealed class OAuthBridge(IOptions<FluxerOptions> settings, IHttpClientFac
 
     private async Task<OAuthResult> ForwardAsync(HttpContext context, Dictionary<string, string> fields, string endpoint)
     {
-        fields["client_id"] = options.ClientId;
-        fields["client_secret"] = options.ClientSecret;
+        fields["client_id"] = _options.ClientId;
+        fields["client_secret"] = _options.ClientSecret;
         try
         {
             using var client = clients.CreateClient(FluxerOptions.Scheme);
             using var form = new FormUrlEncodedContent(fields);
             // Single-use codes and rotating refresh tokens must never be retried automatically.
-            using var response = await client.PostAsync(options.ApiBaseUrl + "/v1/oauth2/" + endpoint,
+            using var response = await client.PostAsync(_options.ApiBaseUrl + "/v1/oauth2/" + endpoint,
                 form, context.RequestAborted);
             if (endpoint == "token/revoke" && response.IsSuccessStatusCode)
                 return new Revoked();
@@ -263,10 +263,37 @@ public sealed class OAuthBridge(IOptions<FluxerOptions> settings, IHttpClientFac
         }
     }
 
-    private bool Store(string key, object value, TimeSpan lifetime)
+    // True when first used, false on replay, null when the marker could not be stored (capacity exhausted).
+    // Markers outlive the protected payload they guard, so a replay always finds the marker.
+    private bool? Redeem(string id, TimeSpan lifetime)
     {
-        cache.Set(key, value, new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = lifetime, Size = 1 });
-        return cache.TryGetValue(key, out _);
+        lock (_redemption)
+        {
+            if (_redeemed.TryGetValue(id, out _))
+                return false;
+            _redeemed.Set(id, true, new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = lifetime, Size = 1
+            });
+            return _redeemed.TryGetValue(id, out _) ? true : null;
+        }
+    }
+
+    private static string Protect<T>(ITimeLimitedDataProtector protector, T value, TimeSpan lifetime) =>
+        protector.Protect(JsonSerializer.Serialize(value), lifetime);
+
+    private static T? Unprotect<T>(ITimeLimitedDataProtector protector, string? value) where T : class
+    {
+        if (string.IsNullOrEmpty(value) || value.Length > 4096)
+            return null;
+        try
+        {
+            return JsonSerializer.Deserialize<T>(protector.Unprotect(value));
+        }
+        catch (Exception error) when (error is CryptographicException or FormatException or JsonException)
+        {
+            return null;
+        }
     }
 
     private static CookieOptions CorrelationCookie(TimeSpan? maxAge = null)

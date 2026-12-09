@@ -129,7 +129,7 @@ Prerequisites: Git, Docker Engine with the Compose plugin (`docker compose`), an
 
    To build from source instead, keep the repository's original `compose.yaml` and run `docker compose up -d --build` instead of the pull and start commands above.
 
-   Both configurations publish HTTP port `8080` only on the host's loopback interface (set `HOST_PORT` in `.env` to use another host port; the container keeps listening on `8080`, and the proxy upstream must match) and restart the container unless explicitly stopped. Run one instance because pending OAuth logins are stored in memory.
+   Both configurations publish HTTP port `8080` only on the host's loopback interface (set `HOST_PORT` in `.env` to use another host port; the container keeps listening on `8080`, and the proxy upstream must match) and restart the container unless explicitly stopped. Run one instance because OAuth login and code protection keys, redeemed-code markers, and the 30-second access-token validation cache are kept in memory.
 
 5. Configure **Nginx or Caddy** below, then verify the public endpoints.
 
@@ -293,7 +293,8 @@ Connection failing? Check that public `/health` and `/.well-known/oauth-authoriz
 - Dates require ISO-8601 timestamps with a UTC offset. For a day in São Paulo: `start: "2026-11-11T00:00:00-03:00"`, `end: "2026-11-12T00:00:00-03:00"`. Start is inclusive; end is exclusive.
 - Activity returns up to 100 messages per channel. Continue with `NextChannelBefore` for more channels; use `get_my_dm_messages` with the same dates and each conversation's `NextBefore` while `HasMore` is true.
 - Search returns at most 100 matches (`Truncated` indicates more). Empty results may mean the instance has no search index.
-- Run one MCP process: pending OAuth logins are stored in memory and lost on restart.
+- Run one MCP process: OAuth protection keys and redeemed-code markers are kept in memory, so logins in progress are lost on restart.
+- Validated access tokens are cached for up to 30 seconds, so a token revoked directly in Fluxer may keep working for that long.
 
 ## Disclaimer
 

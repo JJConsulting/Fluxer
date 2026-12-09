@@ -129,7 +129,7 @@ Prerequisites: Git, Docker Engine with the Compose plugin (`docker compose`), an
 
    To build from source instead, keep the repository's original `compose.yaml` and run `docker compose up -d --build` instead of the pull and start commands above.
 
-   Both configurations publish HTTP port `8080` only on the host's loopback interface and restart the container unless explicitly stopped. Run one instance because pending OAuth logins are stored in memory.
+   Both configurations publish HTTP port `8080` only on the host's loopback interface (set `HOST_PORT` in `.env` to use another host port; the container keeps listening on `8080`, and the proxy upstream must match) and restart the container unless explicitly stopped. Run one instance because pending OAuth logins are stored in memory.
 
 5. Configure **Nginx or Caddy** below, then verify the public endpoints.
 

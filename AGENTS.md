@@ -57,7 +57,7 @@ This file applies to the entire repository. These guidelines reflect the code an
 - The MCP endpoint is the root `/`, configured with `app.MapMcp()`. Do not reintroduce `/mcp` in requests, examples, route protection, metadata, or OAuth validation.
 - The OAuth `resource` identifier is the public origin returned by `FluxerOptions.GetPublicUrl`, without a `/mcp` suffix. Keep discovery, authorization validation, and code redemption validation consistent.
 - The Fluxer callback remains `/auth/fluxer/callback`; `/oauth/*`, `/.well-known/*`, and `/health` are separate from the MCP endpoint.
-- When configured, `PublicUrl` must be an HTTPS origin without a path or trailing slash. Otherwise, the origin comes from the request; preserve existing host validation and HTTPS requirements.
+- When configured, `McpPublicUrl` must be an HTTPS origin without a path or trailing slash. Otherwise, the origin comes from the request; preserve existing host validation and HTTPS requirements.
 - Authenticate through a Bearer header using Fluxer introspection. Validate token activity, application, token type, expiration, subject, and the `identify` scope before executing tools.
 - Obtain the authenticated user from validated claims and `FluxerToolBase.UserId()`. Do not accept a caller-supplied `userId` as a substitute for this identity.
 - Preserve granted scopes as claims. Upstream consent requests `identify guilds`; non-owners need `guilds` to verify channel access.

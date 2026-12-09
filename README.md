@@ -103,11 +103,11 @@ Prerequisites: Git, Docker Engine with the Compose plugin (`docker compose`), an
    Fluxer__ClientId=YOUR_CLIENT_ID
    Fluxer__ClientSecret=YOUR_CLIENT_SECRET
    Fluxer__AdminApiKey=YOUR_ADMIN_API_KEY
-   Fluxer__PublicUrl=https://mcp.example.com
+   Fluxer__McpPublicUrl=https://mcp.example.com
    Fluxer__AllowedClientRedirectUris__0=https://chatgpt.com/connector_platform_oauth_redirect
    ```
 
-   Replace `mcp.example.com` with your public hostname. `Fluxer__ApiBaseUrl` must use HTTPS and omit `/v1` and the trailing slash. `Fluxer__PublicUrl` must be the public HTTPS origin, without a path or trailing slash. Use the exact ChatGPT callback for `Fluxer__AllowedClientRedirectUris__0` (see **Connect ChatGPT** below). Keep `.env` private and out of Git.
+   Replace `mcp.example.com` with your public hostname. `Fluxer__ApiBaseUrl` must use HTTPS and omit `/v1` and the trailing slash. `Fluxer__McpPublicUrl` must be the public HTTPS origin, without a path or trailing slash. Use the exact ChatGPT callback for `Fluxer__AllowedClientRedirectUris__0` (see **Connect ChatGPT** below). Keep `.env` private and out of Git.
 
 3. In your Fluxer OAuth application, register `https://mcp.example.com/auth/fluxer/callback` as a redirect URI.
 
@@ -182,7 +182,7 @@ Prerequisites: Git, Docker Engine with the Compose plugin (`docker compose`), an
    curl --fail https://mcp.example.com/.well-known/oauth-authorization-server
    ```
 
-   Both endpoints should return HTTP `200`, and the OAuth metadata's `issuer` should equal `Fluxer__PublicUrl`.
+   Both endpoints should return HTTP `200`, and the OAuth metadata's `issuer` should equal `Fluxer__McpPublicUrl`.
 
 After editing `.env`, run `docker compose up -d` to apply changes. To update the published image, change its version in `compose.yaml`, then run `docker compose pull` followed by `docker compose up -d`. For source builds, run `git pull` followed by `docker compose up -d --build`. To stop it, run `docker compose down`. Restarts discard pending OAuth logins; retry any sign-in that was in progress.
 
@@ -201,7 +201,7 @@ After editing `.env`, run `docker compose up -d` to apply changes. To update the
    Fluxer__ClientId=YOUR_CLIENT_ID
    Fluxer__ClientSecret=YOUR_CLIENT_SECRET
    Fluxer__AdminApiKey=YOUR_ADMIN_API_KEY
-   Fluxer__PublicUrl=https://mcp.example.com
+   Fluxer__McpPublicUrl=https://mcp.example.com
    Fluxer__AllowedClientRedirectUris__0=https://chatgpt.com/connector_platform_oauth_redirect
    ```
 
@@ -228,13 +228,13 @@ Create `src/JJConsulting.Fluxer.Mcp/appsettings.Development.json` (git-ignored):
     "ClientId": "YOUR_CLIENT_ID",
     "ClientSecret": "YOUR_CLIENT_SECRET",
     "AdminApiKey": "YOUR_ADMIN_API_KEY",
-    "PublicUrl": "https://YOUR_PUBLIC_HOST",
+    "McpPublicUrl": "https://YOUR_PUBLIC_HOST",
     "AllowedClientRedirectUris": ["https://chatgpt.com/connector_platform_oauth_redirect"]
   }
 }
 ```
 
-`ApiBaseUrl` must use HTTPS and omit `/v1` and the trailing slash. `PublicUrl` is the public HTTPS origin, without a path or trailing slash. Keep credentials on the server and out of Git.
+`ApiBaseUrl` must use HTTPS and omit `/v1` and the trailing slash. `McpPublicUrl` is the public HTTPS origin, without a path or trailing slash. Keep credentials on the server and out of Git.
 
 `AllowedClientRedirectUris` accepts multiple exact callback URLs, one per client. For environment variables, use `Fluxer__AllowedClientRedirectUris__0`, `Fluxer__AllowedClientRedirectUris__1`, etc. Migration: replace the former `ClientRedirectUri` string with this array; the old setting is no longer used.
 
@@ -249,7 +249,7 @@ For local development with ChatGPT, expose the server in another terminal:
 ngrok http https://localhost:7042
 ```
 
-Use the tunnel hostname in `AllowedHosts` and its HTTPS origin in `PublicUrl`. Restart the server after configuration changes. Keep both processes running.
+Use the tunnel hostname in `AllowedHosts` and its HTTPS origin in `McpPublicUrl`. Restart the server after configuration changes. Keep both processes running.
 
 ### Connect ChatGPT
 
@@ -270,9 +270,9 @@ Use the tunnel hostname in `AllowedHosts` and its HTTPS origin in `PublicUrl`. R
 3. Add the **exact callback displayed by ChatGPT** to `Fluxer:AllowedClientRedirectUris` and restart the server if it changes. This differs from the Fluxer callback in step 1.
 4. Connect, sign in to Fluxer, and select the app in a conversation.
 
-If the tunnel hostname changes, update `AllowedHosts`, `PublicUrl`, the Fluxer callback, and the MCP URL in ChatGPT. Refresh ChatGPT's tool list after server tool changes.
+If the tunnel hostname changes, update `AllowedHosts`, `McpPublicUrl`, the Fluxer callback, and the MCP URL in ChatGPT. Refresh ChatGPT's tool list after server tool changes.
 
-Connection failing? Check that public `/health` and `/.well-known/oauth-authorization-server` return HTTP `200`, and that the metadata's `issuer` matches `PublicUrl`.
+Connection failing? Check that public `/health` and `/.well-known/oauth-authorization-server` return HTTP `200`, and that the metadata's `issuer` matches `McpPublicUrl`.
 
 ### MCP Tools
 

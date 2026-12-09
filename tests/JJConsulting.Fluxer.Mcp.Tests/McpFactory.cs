@@ -24,7 +24,7 @@ public sealed class McpFactory(string? publicUrl = null) : WebApplicationFactory
         builder.UseEnvironment("Development");
         foreach (var (key, value) in new Dictionary<string, string>
         {
-            ["AllowedHosts"] = "mcp.test", ["Fluxer:PublicUrl"] = publicUrl ?? "",
+            ["AllowedHosts"] = "mcp.test", ["Fluxer:McpPublicUrl"] = publicUrl ?? "",
             ["Fluxer:ApiBaseUrl"] = "https://fluxer.test/api", ["Fluxer:ClientId"] = "123",
             ["Fluxer:ClientSecret"] = "fixture-secret", ["Fluxer:AllowedClientRedirectUris:0"] = Callback, ["Fluxer:AdminApiKey"] = "fixture-admin"
         }) builder.UseSetting(key, value);

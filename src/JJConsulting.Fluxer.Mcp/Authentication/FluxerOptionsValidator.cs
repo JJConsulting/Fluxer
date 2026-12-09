@@ -8,14 +8,14 @@ internal sealed class FluxerOptionsValidator : IValidateOptions<FluxerOptions>
     {
         var errors = new List<string>();
 
-        const string publicUrlError = "Fluxer:PublicUrl must be an HTTPS origin without credentials, path, query, fragment, or trailing slash.";
-        if (!string.IsNullOrEmpty(options.PublicUrl))
+        const string publicUrlError = "Fluxer:McpPublicUrl must be an HTTPS origin without credentials, path, query, fragment, or trailing slash.";
+        if (!string.IsNullOrEmpty(options.McpPublicUrl))
         {
-            if (!Uri.TryCreate(options.PublicUrl, UriKind.Absolute, out var origin))
+            if (!Uri.TryCreate(options.McpPublicUrl, UriKind.Absolute, out var origin))
                 errors.Add(publicUrlError);
             else if (origin.Scheme != "https" || origin.Host.Length == 0 || origin.UserInfo != "")
                 errors.Add(publicUrlError);
-            else if (origin.GetLeftPart(UriPartial.Authority) != options.PublicUrl)
+            else if (origin.GetLeftPart(UriPartial.Authority) != options.McpPublicUrl)
                 errors.Add(publicUrlError);
         }
 

@@ -13,7 +13,7 @@ internal static class WebApplicationExtensions
         app.UseExceptionHandler();
         app.Use(async (context, next) =>
         {
-            if (string.IsNullOrEmpty(fluxer.PublicUrl) && !context.Request.IsHttps)
+            if (string.IsNullOrEmpty(fluxer.McpPublicUrl) && !context.Request.IsHttps)
             {
                 context.Response.StatusCode = 400;
                 return;

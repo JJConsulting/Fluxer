@@ -15,12 +15,12 @@ public sealed class AuthenticationTests
     {
         using var factory = new McpFactory();
         var validator = Assert.Single(factory.Services.GetServices<IValidateOptions<FluxerOptions>>());
-        var result = validator.Validate(Options.DefaultName, new FluxerOptions { PublicUrl = "invalid" });
+        var result = validator.Validate(Options.DefaultName, new FluxerOptions { McpPublicUrl = "invalid" });
 
         Assert.True(result.Failed);
         var failures = result.Failures!.ToArray();
         Assert.Equal(5, failures.Length);
-        foreach (var setting in new[] { "PublicUrl", "ApiBaseUrl", "AllowedClientRedirectUris", "ClientId", "ClientSecret" })
+        foreach (var setting in new[] { "McpPublicUrl", "ApiBaseUrl", "AllowedClientRedirectUris", "ClientId", "ClientSecret" })
             Assert.Single(failures, failure => failure.StartsWith($"Fluxer:{setting} "));
     }
 

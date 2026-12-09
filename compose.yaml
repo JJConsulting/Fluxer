@@ -11,5 +11,5 @@ services:
       Fluxer__ClientId: ${Fluxer__ClientId:?}
       Fluxer__ClientSecret: ${Fluxer__ClientSecret:?}
       Fluxer__AdminApiKey: ${Fluxer__AdminApiKey:?}
-      Fluxer__PublicUrl: ${Fluxer__PublicUrl:?}
+      Fluxer__McpPublicUrl: ${Fluxer__McpPublicUrl:?}
       Fluxer__AllowedClientRedirectUris__0: ${Fluxer__AllowedClientRedirectUris__0:?}
